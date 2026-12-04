@@ -1,0 +1,15 @@
+# Secretos
+.env
+.env.*
+
+# Artefactos de compilación (se regeneran con installer\build_installer.bat)
+build/
+dist/
+installer/Output/
+__pycache__/
+*.pyc
+*.spec
+
+# Descargas de prueba
+*.xlsx
+*.csv
