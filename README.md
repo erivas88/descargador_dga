@@ -7,6 +7,10 @@ Descargador de datos de estaciones hidrométricas de la DGA desde el SNIA del MO
 - Descarga a Excel y/o CSV, con el nombre `<Estación>_<código>_<desde>_a_<hasta>`.
 - Periodos largos: se dividen en meses, se muestra el avance, se puede pausar y cancelar, y todo se une en un archivo.
 - Las descargas largas se guardan mes a mes: si se cierra la aplicación se pueden reanudar. Hay cola de descargas.
+- Pestaña **Ubicación**: coordenadas de la estación (capa pública de la DGA) en un mapa interactivo
+  (arrastrar, zoom, calle/satélite).
+- Pestaña **Analizar**: explora la carpeta de descargas, abre un archivo ya generado y grafica sus
+  parámetros por periodo (matplotlib embebido, con zoom/pan).
 - Sin base de datos ni AWS: solo descarga.
 
 ## Uso
@@ -17,6 +21,16 @@ python descargador.py
 ```
 
 O `Iniciar_Descargador.bat`.
+
+## Pruebas
+
+```
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+Cubren la lógica sin red: división en bloques mensuales, fusión de tablas, nombre de archivo, parseo de
+fechas y el catálogo/trabajos guardados en disco.
 
 ## Instalador (Windows)
 
@@ -34,5 +48,8 @@ Firma de código opcional: definir `SIGN_THUMBPRINT` antes de ejecutarlo.
 | `dl/jobs.py` | Trabajos persistentes y cola |
 | `dl/exporter.py` | Excel / CSV |
 | `dl/catalog.py` | Catálogo local de estaciones y parámetros |
-| `dl/ui.py` | Interfaz |
+| `dl/ubicacion.py` | Coordenadas (capa DGA) y teselas de mapa (calle/satélite) |
+| `dl/analisis.py` | Lectura de un archivo ya descargado, para graficarlo |
+| `dl/ui.py`, `dl/ui_*.py` | Interfaz (pestañas Descargar / Ubicación / Analizar) |
 | `installer/` | Instalador (PyInstaller + Inno Setup) |
+| `tests/` | Pruebas (`pytest`) de la lógica sin red |

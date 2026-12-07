@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from PIL import Image, ImageDraw, ImageTk
+from PIL import Image, ImageTk
 
 try:
     from tkcalendar import DateEntry
@@ -21,26 +21,13 @@ except ImportError:  # sin tkcalendar se usa un campo de texto dd/mm/aaaa
 
 from . import blocks, catalog, config, exporter, jobs
 from .scraper import ScrapeError, SniaClient
+from .ui_analisis import AnalisisMixin
+from .ui_mapa import MapaMixin
+from .ui_pendientes import PendientesMixin
+from .ui_theme import AMBER, BG, BLUE, GREEN, INK, LINE, RED, SOFT, SURF, TemaMixin
 
 FMT = "%d/%m/%Y"
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
-
-# Paleta tomada del logo de GP Consultores (degradé verde -> azul y gris carbón)
-BG = "#F2F6F7"        # niebla
-SURF = "#FFFFFF"
-INK = "#26343B"
-SOFT = "#66777F"
-LINE = "#D9E3E7"
-BLUE = "#0288E4"
-BLUE_DK = "#0275C7"
-TEAL = "#1FA394"
-GREEN = "#3DB54A"
-RED = "#C62F3A"
-AMBER = "#B26A00"
-SEL = "#DCEFFB"       # fila seleccionada
-HOVER = "#EAF6F4"
-
-GRADIENT = [(61, 181, 74), (31, 163, 148), (2, 136, 228)]
 
 
 def _norm(texto):
@@ -64,7 +51,7 @@ class _QueueHandler(logging.Handler):
         self.q.put(("log", record.levelname, self.format(record)))
 
 
-class App(tk.Tk):
+class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Descargador de datos hidrométricos · GP Consultores")
@@ -105,100 +92,16 @@ class App(tk.Tk):
         self._iniciar()
         self.after(900, self._inicio_pend)          # ofrece reanudar descargas que quedaron a medias
 
+    def report_callback_exception(self, exc, val, tb):
+        """Tkinter no deja pasar estos errores a sys.excepthook: hay que capturarlos aquí para que
+        queden en el archivo de registro y el usuario se entere (si no, la ventana sigue como si nada)."""
+        logging.getLogger("dl.ui").critical("Error no controlado en la interfaz", exc_info=(exc, val, tb))
+        messagebox.showerror("Error inesperado",
+                             f"Ocurrió un error inesperado: {val}\n\nMás detalles en el archivo de registro "
+                             f"({config.LOG_FILE}).")
+
     def _s(self, n):
         return int(round(n * self.k))
-
-    # ------------------------------------------------------------- estilos
-    def _estilos(self):
-        st = ttk.Style(self)
-        st.theme_use("clam")
-        b, t = self.f_body, self.f_title
-        st.configure(".", background=BG, foreground=INK, font=(b, 10), bordercolor=LINE,
-                     focuscolor=BG, troughcolor=LINE)
-        st.configure("Surf.TFrame", background=SURF)
-        st.configure("Bar.TFrame", background=BG)
-        st.configure("H1.TLabel", background=SURF, font=(t, 14, "bold"), foreground=INK)
-        st.configure("Sub.TLabel", background=SURF, foreground=SOFT)
-        st.configure("H2.TLabel", background=SURF, font=(t, 11, "bold"), foreground=INK)
-        st.configure("Soft.TLabel", background=SURF, foreground=SOFT)
-        st.configure("Count.TLabel", background=SURF, foreground=SOFT, font=(b, 9))
-        st.configure("Surf.TLabel", background=SURF)
-        st.configure("Name.TLabel", background=SURF, font=(b, 10, "bold"))
-        st.configure("Info.TLabel", background=SURF, foreground=AMBER)
-        st.configure("Bar.TLabel", background=BG, foreground=SOFT)
-
-        st.configure("Search.TEntry", fieldbackground=SURF, bordercolor=LINE, lightcolor=LINE, darkcolor=LINE,
-                     padding=(self._s(10), self._s(8)), insertcolor=INK)
-        st.map("Search.TEntry", bordercolor=[("focus", BLUE)], lightcolor=[("focus", BLUE)],
-               darkcolor=[("focus", BLUE)])
-        st.configure("TEntry", fieldbackground=SURF, bordercolor=LINE, lightcolor=LINE, darkcolor=LINE,
-                     padding=(self._s(8), self._s(6)))
-        st.map("TEntry", bordercolor=[("focus", BLUE)], lightcolor=[("focus", BLUE)], darkcolor=[("focus", BLUE)])
-        for nombre in ("TCombobox", "DateEntry"):
-            st.map(nombre, fieldbackground=[("readonly", SURF)], foreground=[("readonly", INK)],
-                   selectbackground=[("readonly", SURF)], selectforeground=[("readonly", INK)])
-        st.configure("TCombobox", fieldbackground=SURF, background=SURF, bordercolor=LINE, arrowcolor=SOFT,
-                     lightcolor=LINE, darkcolor=LINE, padding=(self._s(6), self._s(5)))
-
-        st.configure("Tree.Treeview", background=SURF, fieldbackground=SURF, foreground=INK,
-                     rowheight=self._s(28), borderwidth=0, font=(b, 10))
-        st.map("Tree.Treeview", background=[("selected", SEL)], foreground=[("selected", INK)])
-        st.configure("Tree.Treeview.Heading", background=SURF, foreground=SOFT, font=(b, 9), relief="flat",
-                     borderwidth=0, padding=(self._s(6), self._s(6)))
-        st.map("Tree.Treeview.Heading", background=[("active", SURF)])
-        st.layout("Tree.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])   # sin borde interno
-
-        self._casillas(st)
-        for nombre, fuente in (("Param.TCheckbutton", (b, 10)), ("All.TCheckbutton", (b, 10, "bold"))):
-            st.layout(nombre, [("Checkbutton.padding", {"sticky": "nswe", "children": [
-                ("GP.indicator", {"side": "left", "sticky": ""}),
-                ("Checkbutton.focus", {"side": "left", "sticky": "", "children": [
-                    ("Checkbutton.label", {"sticky": "nswe"})]})]})])
-            st.configure(nombre, background=SURF, foreground=INK, font=fuente, padding=(self._s(4), self._s(6)))
-            st.map(nombre, background=[("active", HOVER)], foreground=[("disabled", SOFT)])
-
-        st.configure("Primary.TButton", background=BLUE, foreground="#FFFFFF", font=(t, 10, "bold"),
-                     borderwidth=0, padding=(self._s(22), self._s(11)), focuscolor=BLUE)
-        st.map("Primary.TButton", background=[("disabled", "#B9D9F0"), ("pressed", BLUE_DK), ("active", BLUE_DK)],
-               foreground=[("disabled", "#FFFFFF")])
-        st.configure("Ghost.TButton", background=SURF, foreground=BLUE, font=(b, 10), bordercolor=LINE,
-                     padding=(self._s(12), self._s(7)))
-        st.map("Ghost.TButton", background=[("active", SEL), ("disabled", SURF)], foreground=[("disabled", SOFT)])
-        st.configure("Chip.TButton", background=SURF, foreground=INK, font=(b, 9), bordercolor=LINE,
-                     padding=(self._s(10), self._s(4)))
-        st.map("Chip.TButton", background=[("active", SEL)])
-        st.configure("GP.Horizontal.TProgressbar", troughcolor=LINE, background=TEAL, bordercolor=LINE,
-                     lightcolor=TEAL, darkcolor=TEAL, thickness=self._s(6))
-        st.layout("Vertical.TScrollbar", [("Vertical.Scrollbar.trough", {"sticky": "ns", "children": [
-            ("Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})]})])      # barra fina, sin flechas
-        st.configure("Vertical.TScrollbar", background="#C3D0D6", troughcolor=SURF, bordercolor=SURF,
-                     lightcolor="#C3D0D6", darkcolor="#C3D0D6", width=self._s(9), relief="flat")
-        st.map("Vertical.TScrollbar", background=[("active", SOFT)], lightcolor=[("active", SOFT)],
-               darkcolor=[("active", SOFT)])
-
-    def _casillas(self, st):
-        """Casillas dibujadas a medida (turquesa del logo): las del tema no escalan con la pantalla."""
-        n, hueco, ss = self._s(18), self._s(8), 4
-
-        def dibujar(marcada, deshabilitada):
-            im = Image.new("RGBA", ((n + hueco) * ss, n * ss), (0, 0, 0, 0))
-            d = ImageDraw.Draw(im)
-            caja = (0, 0, n * ss - 1, n * ss - 1)
-            radio = int(n * ss * 0.24)
-            if marcada:
-                d.rounded_rectangle(caja, radio, fill="#9ED8D0" if deshabilitada else TEAL)
-                pts = [(0.24 * n * ss, 0.53 * n * ss), (0.42 * n * ss, 0.71 * n * ss), (0.77 * n * ss, 0.31 * n * ss)]
-                d.line(pts, fill="white", width=int(n * ss * 0.14), joint="curve")
-            else:
-                d.rounded_rectangle(caja, radio, fill=BG if deshabilitada else "white",
-                                    outline="#C3D0D6" if deshabilitada else "#8FA3AC", width=int(ss * 1.6))
-            return ImageTk.PhotoImage(im.resize((n + hueco, n), Image.LANCZOS))
-
-        self._img_casillas = {(m, d): dibujar(m, d) for m in (False, True) for d in (False, True)}
-        im = self._img_casillas
-        st.element_create("GP.indicator", "image", im[(False, False)],
-                          ("disabled", "selected", im[(True, True)]), ("disabled", im[(False, True)]),
-                          ("selected", im[(True, False)]), sticky="w")
 
     # ------------------------------------------------------------- layout
     def _build(self):
@@ -222,8 +125,8 @@ class App(tk.Tk):
         ttk.Label(tit, text="Elige una estación de la red DGA, marca los parámetros y descarga desde el SNIA.",
                   style="Sub.TLabel").pack(anchor="w", pady=(2, 0))
         try:
-            self._icono = ImageTk.PhotoImage(Image.open(ASSETS / "marca_gp.png"))
-            self.iconphoto(True, self._icono)
+            self._icono_ventana = ImageTk.PhotoImage(Image.open(ASSETS / "marca_gp.png"))
+            self.iconphoto(True, self._icono_ventana)
         except Exception:  # noqa: BLE001
             pass
 
@@ -231,15 +134,26 @@ class App(tk.Tk):
         self.grad.grid(row=0, column=0, sticky="sew")
         self.grad.bind("<Configure>", self._pintar_degrade)
 
-        # --- cuerpo: estaciones | parámetros y salida
-        cuerpo = ttk.Frame(self, style="Surf.TFrame")
-        cuerpo.grid(row=1, column=0, sticky="nsew")
+        # --- cuerpo: pestañas «Descargar» (estaciones | parámetros y salida) y «Ubicación» (mapa)
+        self.nb = nb = ttk.Notebook(self, style="Main.TNotebook")
+        nb.grid(row=1, column=0, sticky="nsew")
+
+        cuerpo = ttk.Frame(nb, style="Surf.TFrame")
         cuerpo.columnconfigure(0, weight=5, uniform="c")
         cuerpo.columnconfigure(2, weight=6, uniform="c")
         cuerpo.rowconfigure(0, weight=1)
         self._panel_estaciones(cuerpo).grid(row=0, column=0, sticky="nsew")
         tk.Frame(cuerpo, bg=LINE, width=1).grid(row=0, column=1, sticky="ns", pady=s(18))
         self._panel_derecho(cuerpo).grid(row=0, column=2, sticky="nsew")
+        nb.add(cuerpo, text="Descargar")
+
+        mapa = ttk.Frame(nb, style="Surf.TFrame")
+        self._panel_mapa(mapa).pack(fill="both", expand=True)
+        nb.add(mapa, text="Ubicación")
+
+        analizar = ttk.Frame(nb, style="Surf.TFrame")
+        self._panel_analisis(analizar).pack(fill="both", expand=True)
+        nb.add(analizar, text="Analizar")
 
         # --- barra de acción + registro
         pie = ttk.Frame(self, style="Bar.TFrame", padding=(s(24), s(12)))
@@ -248,16 +162,18 @@ class App(tk.Tk):
         acciones = ttk.Frame(pie, style="Bar.TFrame")
         acciones.grid(row=0, column=0)
         self.btn_desc = ttk.Button(acciones, text="Descargar", style="Primary.TButton", command=self._descargar,
-                                   state="disabled")
+                                   image=self._icono("descargar", "#FFFFFF"), compound="left", state="disabled")
         self.btn_desc.pack(side="left")
         self.btn_cola = ttk.Button(acciones, text="Agregar a la cola", style="Ghost.TButton", command=self._encolar,
-                                   state="disabled")
+                                   image=self._icono("cola_mas", BLUE), compound="left", state="disabled")
         self.btn_cola.pack(side="left", padx=(s(8), 0))
         self.bar = ttk.Progressbar(pie, mode="indeterminate", style="GP.Horizontal.TProgressbar")
         self.bar.grid(row=0, column=1, sticky="ew", padx=s(16))
-        self.btn_abrir = ttk.Button(pie, text="Abrir carpeta", style="Ghost.TButton", command=self._abrir_carpeta)
+        self.btn_abrir = ttk.Button(pie, text="Abrir carpeta", style="Ghost.TButton", command=self._abrir_carpeta,
+                                    image=self._icono("carpeta", BLUE), compound="left")
         self.btn_abrir.grid(row=0, column=3)
-        self.btn_pend = ttk.Button(pie, text="Pendientes", style="Ghost.TButton", command=self._dialogo_pendientes)
+        self.btn_pend = ttk.Button(pie, text="Pendientes", style="Ghost.TButton", command=self._dialogo_pendientes,
+                                   image=self._icono("pendientes", BLUE), compound="left")
         self.btn_pend.grid(row=0, column=2, padx=(0, s(8)))
         self.btn_pend.grid_remove()
         # panel de avance (solo visible en descargas de varios meses)
@@ -266,7 +182,8 @@ class App(tk.Tk):
         self.panel.columnconfigure(0, weight=1)
         self.lbl_prog = tk.Label(self.panel, text="", anchor="w", bg=SURF, fg=INK, font=(self.f_body, 11, "bold"))
         self.lbl_prog.grid(row=0, column=0, sticky="ew", padx=s(12), pady=(s(8), 0))
-        self.btn_pausa = ttk.Button(self.panel, text="Pausar", style="Ghost.TButton", command=self._alternar_pausa)
+        self.btn_pausa = ttk.Button(self.panel, text="Pausar", style="Ghost.TButton", command=self._alternar_pausa,
+                                   image=self._icono("pausa", BLUE), compound="left")
         self.btn_pausa.grid(row=0, column=1, padx=s(12), pady=(s(8), 0))
         self.mapa = tk.Canvas(self.panel, bg=SURF, highlightthickness=0, height=s(20))
         self.mapa.grid(row=1, column=0, columnspan=2, sticky="ew", padx=s(12), pady=s(6))
@@ -302,7 +219,8 @@ class App(tk.Tk):
         self.lbl_cuenta = ttk.Label(top, text="Cargando...", style="Count.TLabel")
         self.lbl_cuenta.grid(row=0, column=1, sticky="e")
         self.btn_lista = ttk.Button(top, text="Actualizar listado", style="Chip.TButton",
-                                    command=self._actualizar_estaciones)
+                                    command=self._actualizar_estaciones,
+                                    image=self._icono("refrescar", INK, self._s(13)), compound="left")
         self.btn_lista.grid(row=0, column=2, sticky="e", padx=(self._s(10), 0))
 
         self.var_buscar = tk.StringVar()
@@ -355,7 +273,8 @@ class App(tk.Tk):
                                  style="Soft.TLabel", wraplength=s(330), justify="left")
         self.lbl_est.grid(row=0, column=0, sticky="w")
         self.btn_par = ttk.Button(fila_est, text="Actualizar", style="Chip.TButton", state="disabled",
-                                  command=self._actualizar_parametros)
+                                  command=self._actualizar_parametros,
+                                  image=self._icono("refrescar", INK, self._s(13)), compound="left")
         self.btn_par.grid(row=0, column=1, sticky="ne", padx=(s(10), 0))
 
         zona = ttk.Frame(p, style="Surf.TFrame")
@@ -379,9 +298,12 @@ class App(tk.Tk):
         self.cv.bind("<Enter>", lambda e: self.cv.bind_all("<MouseWheel>", self._rueda))
         self.cv.bind("<Leave>", lambda e: self.cv.unbind_all("<MouseWheel>"))
 
-        # periodo
-        cab_per = ttk.Frame(p, style="Surf.TFrame")
-        cab_per.grid(row=3, column=0, sticky="ew", pady=(s(14), s(6)))
+        # periodo (tarjeta con el mismo borde de 1 px que usa el panel de avance, para delimitarla con claridad)
+        tarj_per = tk.Frame(p, bg=SURF, highlightthickness=1, highlightbackground=LINE)
+        tarj_per.grid(row=3, column=0, sticky="ew", pady=(s(18), s(12)))
+        tarj_per.columnconfigure(0, weight=1)
+        cab_per = ttk.Frame(tarj_per, style="Surf.TFrame")
+        cab_per.grid(row=0, column=0, sticky="ew", padx=s(14), pady=(s(12), s(8)))
         cab_per.columnconfigure(0, weight=1)
         ttk.Label(cab_per, text="Periodo", style="H2.TLabel").grid(row=0, column=0, sticky="w")
         chips = ttk.Frame(cab_per, style="Surf.TFrame")
@@ -389,8 +311,8 @@ class App(tk.Tk):
         for txt, dias in (("7 días", 7), ("30 días", 30), ("1 año", 365)):
             ttk.Button(chips, text=txt, style="Chip.TButton",
                        command=lambda d=dias: self._rango(d)).pack(side="left", padx=(s(6), 0))
-        fila = ttk.Frame(p, style="Surf.TFrame")
-        fila.grid(row=4, column=0, sticky="ew")
+        fila = ttk.Frame(tarj_per, style="Surf.TFrame")
+        fila.grid(row=1, column=0, sticky="ew", padx=s(14), pady=(0, s(14)))
         hoy = date.today()
         ttk.Label(fila, text="Desde", style="Surf.TLabel").grid(row=0, column=0, padx=(0, s(6)))
         self.e_desde = self._fecha(fila, hoy - timedelta(days=7))
@@ -399,17 +321,21 @@ class App(tk.Tk):
         self.e_hasta = self._fecha(fila, hoy)
         self.e_hasta.grid(row=0, column=3)
 
-        # salida
-        ttk.Label(p, text="Guardar en", style="H2.TLabel").grid(row=5, column=0, sticky="w", pady=(s(14), s(6)))
-        sal = ttk.Frame(p, style="Surf.TFrame")
-        sal.grid(row=6, column=0, sticky="ew")
+        # salida (misma tarjeta visual que "Periodo", para que ambas secciones se lean como un mismo grupo)
+        tarj_sal = tk.Frame(p, bg=SURF, highlightthickness=1, highlightbackground=LINE)
+        tarj_sal.grid(row=4, column=0, sticky="ew")
+        tarj_sal.columnconfigure(0, weight=1)
+        ttk.Label(tarj_sal, text="Guardar en", style="H2.TLabel").grid(
+            row=0, column=0, sticky="w", padx=s(14), pady=(s(12), s(8)))
+        sal = ttk.Frame(tarj_sal, style="Surf.TFrame")
+        sal.grid(row=1, column=0, sticky="ew", padx=s(14))
         sal.columnconfigure(0, weight=1)
         self.var_dir = tk.StringVar(value=str(config.DEFAULT_OUTPUT_DIR))
         ttk.Entry(sal, textvariable=self.var_dir).grid(row=0, column=0, sticky="ew")
-        ttk.Button(sal, text="Examinar", style="Ghost.TButton", command=self._examinar).grid(
-            row=0, column=1, padx=(s(8), 0))
-        fm = ttk.Frame(p, style="Surf.TFrame")
-        fm.grid(row=7, column=0, sticky="w", pady=(s(8), 0))
+        ttk.Button(sal, text="Examinar", style="Ghost.TButton", command=self._examinar,
+                  image=self._icono("carpeta", BLUE), compound="left").grid(row=0, column=1, padx=(s(8), 0))
+        fm = ttk.Frame(tarj_sal, style="Surf.TFrame")
+        fm.grid(row=2, column=0, sticky="w", padx=s(14), pady=(s(10), s(14)))
         self.var_xlsx = tk.BooleanVar(value=True)
         self.var_csv = tk.BooleanVar(value=True)
         ttk.Checkbutton(fm, text="Excel (.xlsx)", variable=self.var_xlsx, style="Param.TCheckbutton").pack(side="left")
@@ -417,28 +343,25 @@ class App(tk.Tk):
             side="left", padx=(s(12), 0))
         return p
 
-    def _pintar_degrade(self, e):
-        self.grad.delete("all")
-        w = max(e.width, 1)
-        tramos = len(GRADIENT) - 1
-        for x in range(0, w, 2):
-            pos = x / w * tramos
-            i = min(int(pos), tramos - 1)
-            f = pos - i
-            a, b = GRADIENT[i], GRADIENT[i + 1]
-            c = "#%02x%02x%02x" % tuple(int(a[j] + (b[j] - a[j]) * f) for j in range(3))
-            self.grad.create_line(x, 0, x, e.height, fill=c, width=2)
-
     def _rueda(self, e):
         if self.inner.winfo_reqheight() > self.cv.winfo_height():
             self.cv.yview_scroll(int(-e.delta / 120), "units")
 
     def _fecha(self, parent, valor):
         if DateEntry is not None:
-            return DateEntry(parent, width=11, date_pattern="dd/mm/yyyy", locale="es_CL", state="readonly",
-                             background=BLUE, foreground="#FFFFFF", bordercolor=LINE, headersbackground=BG,
-                             selectbackground=BLUE, normalbackground=SURF, weekendbackground=SURF,
-                             othermonthbackground=BG, othermonthwebackground=BG)
+            e = DateEntry(parent, width=11, date_pattern="dd/mm/yyyy", locale="es_CL", state="readonly",
+                         background=BLUE, foreground="#FFFFFF", bordercolor=LINE, headersbackground=BG,
+                         selectbackground=BLUE, normalbackground=SURF, weekendbackground=SURF,
+                         othermonthbackground=BG, othermonthwebackground=BG)
+            e.set_date(valor)
+            # Con el tema "clam" (a diferencia del tema nativo de Windows), un ttk.Button sí toma el foco
+            # de teclado al hacer clic. Eso dispara un <FocusOut> en el calendario desplegable y tkcalendar,
+            # sin un "grab" propio, lo cierra de inmediato: el mes cambiaba por dentro pero el calendario ya
+            # estaba oculto, así que parecía que los botones "<"/">" de mes y año no hacían nada. Quitarles
+            # el foco evita el cierre sin tocar el resto del tema.
+            for boton in (e._calendar._l_month, e._calendar._r_month, e._calendar._l_year, e._calendar._r_year):
+                boton.configure(takefocus=0)
+            return e
         var = tk.StringVar(value=valor.strftime(FMT))
         e = ttk.Entry(parent, width=12, textvariable=var)
         e.var = var
@@ -510,10 +433,10 @@ class App(tk.Tk):
         puede = lista and n > 0 and not self.busy
         self.btn_cola.configure(state="normal" if puede else "disabled")
         if self._descargando:
-            self.btn_desc.configure(state="normal", text="Cancelar")
+            self.btn_desc.configure(state="normal", text="Cancelar", image=self._icono("cancelar", "#FFFFFF"))
         else:
             self.btn_desc.configure(
-                state="normal" if puede else "disabled",
+                state="normal" if puede else "disabled", image=self._icono("descargar", "#FFFFFF"),
                 text="Descargar" if n == 0 else f"Descargar {n} parámetro{'s' if n != 1 else ''}")
         if self._descargando:
             pass                                   # la barra la maneja el avance por bloques
@@ -588,6 +511,7 @@ class App(tk.Tk):
         self.fecha_est = fecha
         self.e_buscar.configure(state="normal")
         self._filtrar()
+        self._filtrar_mapa()
 
     def _mostrar_estaciones(self, codigos):
         self._silencio = True
@@ -813,7 +737,7 @@ class App(tk.Tk):
             self._estado = ["pend"] * n_bloques
             self.bar.stop()
             self.bar.configure(mode="determinate", maximum=1000, value=0)
-            self.btn_pausa.configure(text="Pausar")
+            self.btn_pausa.configure(text="Pausar", image=self._icono("pausa", BLUE))
             self.lbl_prog.configure(text="Preparando la descarga..." if not (job and job.hechos) else
                                     f"Reanudando: {job.hechos} de {n_bloques} meses ya descargados")
             self.lbl_stats.configure(text="")
@@ -930,6 +854,10 @@ class App(tk.Tk):
             if msg[1]:
                 self._log(f"Listo: {_miles(msg[2])} filas.", "OK")
             self._siguiente_cola()
+        elif tipo in ("mapa_coord", "mapa_error", "tesela"):
+            self._mapa_resultado(msg)
+        elif tipo in ("analisis_ok", "analisis_error"):
+            self._analisis_resultado(msg)
         elif tipo in ("error", "error_lista"):
             self._fin_descarga()
             self._terminar_tarea()
@@ -991,13 +919,13 @@ class App(tk.Tk):
         if self._pausa.is_set():
             self._pausa.clear()
             self._pausando = False
-            self.btn_pausa.configure(text="Pausar")
+            self.btn_pausa.configure(text="Pausar", image=self._icono("pausa", BLUE))
             hechos = sum(1 for e in self._estado if e in ("ok", "vacio", "fallo"))
             self._titulo("Descargando..." if hechos < len(self._estado) else "Finalizando...")
         else:
             self._pausa.set()
             self._pausando = True
-            self.btn_pausa.configure(text="Reanudar")
+            self.btn_pausa.configure(text="Reanudar", image=self._icono("reproducir", BLUE))
             act = next((self._bloques[k] for k, e in enumerate(self._estado) if e == "act"), None)
             self._titulo("Pausando... termina el mes en curso" if act else "Pausando...", AMBER)
 
@@ -1070,179 +998,6 @@ class App(tk.Tk):
         self._actualizar_pend()
         self._refrescar()
 
-    # ------------------------------------------------------------ pendientes
-    def _actualizar_pend(self):
-        """Muestra el botón «Pendientes (n)» si hay descargas guardadas sin terminar."""
-        n = len(self._pendientes())
-        if n:
-            self.btn_pend.configure(text=f"Pendientes ({n})")
-            self.btn_pend.grid()
-        else:
-            self.btn_pend.grid_remove()
-        return n
-
-    def _inicio_pend(self):
-        if self._actualizar_pend():
-            self._dialogo_pendientes()
-
-    def _pendientes(self):
-        """Trabajos guardados sin terminar, menos el que está corriendo ahora."""
-        actual = self._job.id if self._job is not None else None
-        return [t for t in jobs.pendientes() if t.id != actual]
-
-    def _dialogo_pendientes(self):
-        if not self._pendientes():
-            return self._actualizar_pend()
-        if self._dlg is not None and self._dlg.winfo_exists():
-            return self._dlg.lift()
-        s = self._s
-        dlg = self._dlg = tk.Toplevel(self)
-        dlg.title("Descargas pendientes")
-        dlg.configure(bg=BG)
-        dlg.transient(self)
-        dlg.geometry(f"{s(940)}x{s(420)}")
-        tk.Label(dlg, text="Descargas pendientes y en cola", bg=BG, fg=INK, font=(self.f_body, 14, "bold")).pack(
-            anchor="w", padx=s(20), pady=(s(16), 0))
-        tk.Label(dlg, text="«Iniciar cola» las descarga una tras otra, en este orden. «Reanudar» sigue solo la "
-                           "elegida desde el primer mes que falta, sin repetir lo ya descargado.",
-                 bg=BG, fg=SOFT, font=(self.f_body, 9), wraplength=s(880), justify="left").pack(
-            anchor="w", padx=s(20))
-        est = ttk.Style(dlg)
-        est.configure("Pend.Treeview", rowheight=s(30), font=(self.f_body, 10), background=SURF, fieldbackground=SURF)
-        est.configure("Pend.Treeview.Heading", font=(self.f_body, 10, "bold"))
-        est.map("Pend.Treeview", background=[("selected", SEL)], foreground=[("selected", INK)])
-        tree = ttk.Treeview(dlg, columns=("n", "est", "per", "av", "nota"), show="headings", height=7,
-                            selectmode="browse", style="Pend.Treeview")
-        for col, tit, ancho in (("n", "#", 36), ("est", "Estación", 320), ("per", "Periodo", 190),
-                                ("av", "Avance", 110), ("nota", "Estado", 170)):
-            tree.heading(col, text=tit, anchor="w")
-            tree.column(col, width=s(ancho), anchor="w")
-        tree.pack(fill="both", expand=True, padx=s(20), pady=s(12))
-        pend = {}
-
-        def llenar(elegir=None):
-            lista = self._pendientes()
-            pend.clear()
-            pend.update({t.id: t for t in lista})
-            tree.delete(*tree.get_children())
-            for n, t in enumerate(lista, start=1):
-                nota = (f"{t.fallidos} mes(es) con error" if t.fallidos
-                        else "En cola" if not t.hechos else "Interrumpido o en pausa")
-                tree.insert("", "end", iid=t.id, values=(
-                    n, t.station().texto, f"{t.ini():%d/%m/%Y} a {t.fin():%d/%m/%Y}",
-                    f"{t.hechos} de {t.total} mes{'es' if t.total != 1 else ''}", nota))
-            if lista:
-                tree.selection_set(elegir if elegir in pend else lista[0].id)
-            else:
-                dlg.destroy()
-            self._actualizar_pend()
-
-        def elegido():
-            sel = tree.selection()
-            return pend.get(sel[0]) if sel else None
-
-        def reanudar():
-            t = elegido()
-            if t is not None and self._reanudar(t):
-                dlg.destroy()
-
-        def iniciar_cola():
-            if self._iniciar_cola():
-                dlg.destroy()
-
-        def parcial():
-            t = elegido()
-            if t is not None and self._generar_parcial(t):
-                dlg.destroy()
-
-        def mover(delta):
-            t = elegido()
-            if t is not None:
-                jobs.mover(t.id, delta)
-                llenar(t.id)
-
-        def descartar():
-            t = elegido()
-            if t is None or not messagebox.askyesno(
-                    "Descartar", f"¿Descartar esta descarga?\n{t.station().texto}\nSe borrarán los {t.hechos} meses "
-                                 "ya descargados que no estén en un archivo.", parent=dlg):
-                return
-            t.eliminar()
-            llenar()
-
-        barra = tk.Frame(dlg, bg=BG)
-        barra.pack(fill="x", padx=s(20), pady=(0, s(16)))
-        ttk.Button(barra, text="Iniciar cola", style="Primary.TButton", command=iniciar_cola).pack(side="left")
-        ttk.Button(barra, text="Reanudar", style="Ghost.TButton", command=reanudar).pack(side="left", padx=s(8))
-        ttk.Button(barra, text="Subir", style="Ghost.TButton", command=lambda: mover(-1)).pack(side="left")
-        ttk.Button(barra, text="Bajar", style="Ghost.TButton", command=lambda: mover(1)).pack(side="left",
-                                                                                                padx=s(8))
-        ttk.Button(barra, text="Archivo con lo descargado", style="Ghost.TButton", command=parcial).pack(side="left")
-        ttk.Button(barra, text="Descartar", style="Ghost.TButton", command=descartar).pack(side="left", padx=s(8))
-        ttk.Button(barra, text="Cerrar", style="Ghost.TButton", command=dlg.destroy).pack(side="right")
-        llenar()
-
-    def _iniciar_cola(self):
-        """Descarga todos los trabajos pendientes, uno tras otro y en el orden de la lista."""
-        if self.busy or self._descargando:
-            messagebox.showinfo("Hay otra tarea en curso", "Espera a que termine la tarea actual para iniciar la cola.")
-            return False
-        n = len(self._pendientes())
-        if not n:
-            return False
-        self._cola_activa, self._cola_hechos = True, set()
-        self._log(f"Cola iniciada: {n} descarga{'s' if n != 1 else ''}.", "OK")
-        self._siguiente_cola()
-        return True
-
-    def _siguiente_cola(self):
-        """Con la cola en marcha, lanza el próximo trabajo (uno con error no se repite en esta pasada)."""
-        if not self._cola_activa or self.busy or self._descargando:
-            return
-        for t in self._pendientes():
-            if t.id in self._cola_hechos:
-                continue
-            self._cola_hechos.add(t.id)
-            self._log(f"Cola: {len(self._cola_hechos)} → {t.station().texto}")
-            self._lanzar(t.station(), t.parametros(), t.ini(), t.fin(), t.meta["salida"], t.meta["excel"],
-                         t.meta["csv"], t)
-            return
-        self._cola_activa = False
-        self._log("Cola terminada.", "OK")
-
-    def _reanudar(self, job):
-        if self.busy or self._descargando:
-            messagebox.showinfo("Hay otra tarea en curso", "Espera a que termine la tarea actual para reanudar.")
-            return False
-        self._lanzar(job.station(), job.parametros(), job.ini(), job.fin(), job.meta["salida"], job.meta["excel"],
-                     job.meta["csv"], job)
-        return True
-
-    def _generar_parcial(self, job):
-        """Guarda un archivo con los meses ya descargados, sin reanudar (el trabajo sigue pendiente)."""
-        if self.busy or self._descargando:
-            messagebox.showinfo("Hay otra tarea en curso", "Espera a que termine la tarea actual.")
-            return False
-        st, sel = job.station(), job.parametros()
-
-        def tarea():
-            try:
-                df, hasta, faltan = job.parcial()
-                if df is None or hasta is None:
-                    raise ScrapeError("Este trabajo todavía no tiene meses descargados.")
-                self.q.put(("log", "INFO", "Guardando archivos..."))
-                nota = ("Archivo parcial. Meses que faltan: " + ", ".join(faltan) + ".") if faltan else None
-                archivos, filas = exporter.save(df, st, sel, job.ini().strftime(FMT), hasta.strftime(FMT),
-                                                job.meta["salida"], excel=job.meta["excel"], csv=job.meta["csv"],
-                                                notas=nota)
-                self.q.put(("done", archivos, filas, ["Archivo parcial: el trabajo sigue en «Pendientes»."]))
-            except (ScrapeError, OSError, ValueError) as e:
-                self.q.put(("error", str(e)))
-            except Exception as e:  # noqa: BLE001
-                self.q.put(("error", f"Error inesperado: {type(e).__name__}: {e}"))
-        self._enviar(tarea)
-        return True
-
     def _cerrar(self):
         if self._descargando and self._job is not None:
             if not messagebox.askyesno("Cerrar", "Hay una descarga en curso. Si cierras ahora, lo ya descargado "
@@ -1258,6 +1013,7 @@ class App(tk.Tk):
                 self.client.close()
         finally:
             self.pool.shutdown(wait=False, cancel_futures=True)
+            self._pool_mapa.shutdown(wait=False, cancel_futures=True)
             self.destroy()
 
 

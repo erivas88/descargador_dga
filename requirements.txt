@@ -1,7 +1,8 @@
-curl_cffi
-beautifulsoup4
-pandas
-openpyxl
-lxml
-tkcalendar
-pillow
+curl_cffi==0.17.0
+beautifulsoup4==4.14.3
+pandas==3.0.2
+openpyxl==3.1.5
+lxml==6.1.0
+tkcalendar==1.6.1
+pillow==11.3.0
+matplotlib==3.11.1

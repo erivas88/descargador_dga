@@ -36,9 +36,9 @@ python -m PyInstaller --noconfirm --clean --noupx --windowed --name Descargador-
   --version-file "%CD%\build\version_info.txt" ^
   --add-data "%CD%\assets;assets" ^
   --collect-data babel --collect-all tkcalendar ^
-  --collect-all curl_cffi ^
+  --collect-all curl_cffi --collect-data matplotlib ^
   --hidden-import lxml._elementpath --hidden-import babel.numbers ^
-  --exclude-module matplotlib --exclude-module scipy --exclude-module pyarrow ^
+  --exclude-module scipy --exclude-module pyarrow ^
   --exclude-module IPython --exclude-module pytest --exclude-module numba ^
   --distpath dist --workpath build --specpath build ^
   descargador.py || exit /b 1

@@ -30,3 +30,9 @@ DEFAULT_OUTPUT_DIR = _documentos() / "DescargadorSNIA"
 # Listado de estaciones y parámetros guardado en el equipo (solo se actualiza cuando el usuario lo pide)
 CATALOG_FILE = Path(os.environ.get("APPDATA") or Path.home()) / "DescargadorSNIA" / "catalogo.json"
 JOBS_DIR = CATALOG_FILE.parent / "trabajos"          # descargas de varios meses guardadas para reanudar
+
+# El .exe se compila sin consola (--windowed): sin este archivo, un fallo no deja ningún rastro visible.
+LOG_FILE = CATALOG_FILE.parent / "log.txt"
+
+# Teselas de mapa (pestaña Ubicación): se guardan para no volver a pedirlas al arrastrar o hacer zoom.
+TILES_DIR = CATALOG_FILE.parent / "teselas"
