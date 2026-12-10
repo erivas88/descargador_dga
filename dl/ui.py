@@ -20,8 +20,9 @@ except ImportError:  # sin tkcalendar se usa un campo de texto dd/mm/aaaa
     DateEntry = None
 
 from . import blocks, catalog, config, exporter, jobs
-from .scraper import ScrapeError, SniaClient
+from .scraper import Parameter, ScrapeError, SniaClient
 from .ui_analisis import AnalisisMixin
+from .ui_cola import ColaMixin
 from .ui_mapa import MapaMixin
 from .ui_pendientes import PendientesMixin
 from .ui_theme import AMBER, BG, BLUE, GREEN, INK, LINE, RED, SOFT, SURF, TemaMixin
@@ -51,14 +52,15 @@ class _QueueHandler(logging.Handler):
         self.q.put(("log", record.levelname, self.format(record)))
 
 
-class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
+class App(TemaMixin, ColaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Descargador de datos hidrométricos · GP Consultores")
         self.configure(bg=BG)
         self.k = max(1.0, self.winfo_fpixels("1i") / 96)       # escala de pantalla
-        self.geometry(f"{self._s(1060)}x{self._s(800)}")
-        self.minsize(self._s(900), self._s(680))
+        alto = min(self._s(1000), self.winfo_screenheight() - self._s(90))     # el árbol de parámetros necesita aire
+        self.geometry(f"{self._s(1060)}x{alto}")
+        self.minsize(self._s(900), min(self._s(760), alto))
 
         fam = set(tkfont.families())
         self.f_title = "Montserrat" if "Montserrat" in fam else "Segoe UI Semibold"
@@ -72,6 +74,11 @@ class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
         self.stations = {}          # código -> Station
         self.norm = {}              # código -> texto normalizado para buscar
         self.station = None
+        self.multi = []             # estaciones marcadas cuando hay más de una (entonces self.station es None)
+        self.par_multi = {}         # código -> [Parameter] de cada estación marcada (modo varias)
+        self.sel_multi = {}         # código -> conjunto de value de los parámetros elegidos
+        self.marcadas = {}          # código -> None: estaciones marcadas, se mantienen al cambiar la búsqueda
+        self._multi_id = None       # temporizador para esperar a que termine de marcar
         self.params = []
         self.vars = []              # BooleanVar por parámetro
         self._token = 0             # descarta respuestas de una estación ya cambiada
@@ -188,8 +195,11 @@ class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
         self.mapa = tk.Canvas(self.panel, bg=SURF, highlightthickness=0, height=s(20))
         self.mapa.grid(row=1, column=0, columnspan=2, sticky="ew", padx=s(12), pady=s(6))
         self.mapa.bind("<Configure>", lambda e: self._dibujar())
-        self.lbl_stats = tk.Label(self.panel, text="", anchor="w", bg=SURF, fg=SOFT, font=(self.f_body, 9))
+        self.lbl_stats = tk.Label(self.panel, text="", anchor="w", justify="left", bg=SURF, fg=SOFT, font=(self.f_body, 9))
         self.lbl_stats.grid(row=2, column=0, columnspan=2, sticky="ew", padx=s(12), pady=(0, s(8)))
+        self.cola_cv = tk.Canvas(self.panel, bg=SURF, highlightthickness=0, height=s(42))
+        self.cola_cv.grid(row=3, column=0, columnspan=2, sticky="ew", padx=s(12), pady=(0, s(10)))
+        self.cola_cv.grid_remove()
         self.panel.grid_remove()
 
         self.reg = reg = ttk.Frame(self, style="Bar.TFrame", padding=(s(24), 0, s(24), s(14)))
@@ -238,8 +248,10 @@ class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
         caja.grid(row=2, column=0, sticky="nsew")
         caja.columnconfigure(0, weight=1)
         caja.rowconfigure(0, weight=1)
-        self.tree = ttk.Treeview(caja, columns=("codigo", "nombre"), show="headings", selectmode="browse",
+        self.tree = ttk.Treeview(caja, columns=("marca", "codigo", "nombre"), show="headings", selectmode="browse",
                                  style="Tree.Treeview")
+        self.tree.heading("marca", text="", anchor="center")
+        self.tree.column("marca", width=s(34), stretch=False, anchor="center")
         self.tree.heading("codigo", text="Código", anchor="w")
         self.tree.heading("nombre", text="Nombre", anchor="w")
         self.tree.column("codigo", width=s(105), stretch=False, anchor="w")
@@ -249,15 +261,28 @@ class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
         self.tree.grid(row=0, column=0, sticky="nsew")
         sb.grid(row=0, column=1, sticky="ns")
         self.tree.bind("<<TreeviewSelect>>", self._seleccion_arbol)
+        self.tree.bind("<Button-1>", self._clic_arbol)
+        self.tree.bind("<space>", self._espacio_arbol)
         self.lbl_vacio = ttk.Label(p, text="", style="Soft.TLabel", wraplength=s(380), justify="left")
         self.lbl_vacio.grid(row=3, column=0, sticky="w", pady=(s(6), 0))
+        cesta = ttk.Frame(p, style="Surf.TFrame")
+        cesta.grid(row=4, column=0, sticky="ew", pady=(s(8), 0))
+        cesta.columnconfigure(0, weight=1)
+        self.lbl_marcadas = ttk.Label(cesta, text="", style="Count.TLabel")
+        self.lbl_marcadas.grid(row=0, column=0, sticky="w")
+        self.btn_marcar = ttk.Button(cesta, text="Marcar las visibles", style="Chip.TButton",
+                                     command=self._marcar_visibles)
+        self.btn_marcar.grid(row=0, column=1, padx=(s(8), 0))
+        self.btn_limpiar = ttk.Button(cesta, text="Limpiar", style="Chip.TButton", command=self._limpiar_marcas)
+        self.btn_limpiar.grid(row=0, column=2, padx=(s(6), 0))
+        self._texto_marcadas()
         return p
 
     def _panel_derecho(self, parent):
         s = self._s
         p = ttk.Frame(parent, style="Surf.TFrame", padding=(s(22), s(20), s(24), s(16)))
         p.columnconfigure(0, weight=1)
-        p.rowconfigure(2, weight=1)
+        p.rowconfigure(2, weight=1, minsize=s(150))
 
         # parámetros
         top = ttk.Frame(p, style="Surf.TFrame")
@@ -297,13 +322,25 @@ class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
         self.cv.bind("<Configure>", lambda e: self.cv.itemconfigure(self._win, width=e.width))
         self.cv.bind("<Enter>", lambda e: self.cv.bind_all("<MouseWheel>", self._rueda))
         self.cv.bind("<Leave>", lambda e: self.cv.unbind_all("<MouseWheel>"))
+        # varias estaciones: árbol estación -> parámetros, con casillas en ambos niveles
+        self.arbol = ttk.Treeview(zona, show="tree", selectmode="none", style="Tree.Treeview")
+        self.arbol.column("#0", stretch=True)
+        self.arbol.tag_configure("est", font=(self.f_body, 10, "bold"))
+        self.sb_arbol = ttk.Scrollbar(zona, command=self.arbol.yview)
+        self.arbol.configure(yscrollcommand=self.sb_arbol.set)
+        self.arbol.bind("<Button-1>", self._clic_param)
+        self.mb_nombre = ttk.Menubutton(zona, text="Marcar un parámetro en todas ▾", style="Chip.TButton")
+        self.menu_nombre = tk.Menu(self.mb_nombre, tearoff=False)
+        self.mb_nombre.configure(menu=self.menu_nombre)
+        self.mb_nombre.grid(row=0, column=0, sticky="e")
+        self.mb_nombre.grid_remove()
 
         # periodo (tarjeta con el mismo borde de 1 px que usa el panel de avance, para delimitarla con claridad)
         tarj_per = tk.Frame(p, bg=SURF, highlightthickness=1, highlightbackground=LINE)
-        tarj_per.grid(row=3, column=0, sticky="ew", pady=(s(18), s(12)))
+        tarj_per.grid(row=3, column=0, sticky="ew", pady=(s(10), s(8)))
         tarj_per.columnconfigure(0, weight=1)
         cab_per = ttk.Frame(tarj_per, style="Surf.TFrame")
-        cab_per.grid(row=0, column=0, sticky="ew", padx=s(14), pady=(s(12), s(8)))
+        cab_per.grid(row=0, column=0, sticky="ew", padx=s(14), pady=(s(8), s(4)))
         cab_per.columnconfigure(0, weight=1)
         ttk.Label(cab_per, text="Periodo", style="H2.TLabel").grid(row=0, column=0, sticky="w")
         chips = ttk.Frame(cab_per, style="Surf.TFrame")
@@ -312,7 +349,7 @@ class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
             ttk.Button(chips, text=txt, style="Chip.TButton",
                        command=lambda d=dias: self._rango(d)).pack(side="left", padx=(s(6), 0))
         fila = ttk.Frame(tarj_per, style="Surf.TFrame")
-        fila.grid(row=1, column=0, sticky="ew", padx=s(14), pady=(0, s(14)))
+        fila.grid(row=1, column=0, sticky="ew", padx=s(14), pady=(0, s(10)))
         hoy = date.today()
         ttk.Label(fila, text="Desde", style="Surf.TLabel").grid(row=0, column=0, padx=(0, s(6)))
         self.e_desde = self._fecha(fila, hoy - timedelta(days=7))
@@ -326,7 +363,7 @@ class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
         tarj_sal.grid(row=4, column=0, sticky="ew")
         tarj_sal.columnconfigure(0, weight=1)
         ttk.Label(tarj_sal, text="Guardar en", style="H2.TLabel").grid(
-            row=0, column=0, sticky="w", padx=s(14), pady=(s(12), s(8)))
+            row=0, column=0, sticky="w", padx=s(14), pady=(s(8), s(4)))
         sal = ttk.Frame(tarj_sal, style="Surf.TFrame")
         sal.grid(row=1, column=0, sticky="ew", padx=s(14))
         sal.columnconfigure(0, weight=1)
@@ -335,7 +372,7 @@ class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
         ttk.Button(sal, text="Examinar", style="Ghost.TButton", command=self._examinar,
                   image=self._icono("carpeta", BLUE), compound="left").grid(row=0, column=1, padx=(s(8), 0))
         fm = ttk.Frame(tarj_sal, style="Surf.TFrame")
-        fm.grid(row=2, column=0, sticky="w", padx=s(14), pady=(s(10), s(14)))
+        fm.grid(row=2, column=0, sticky="w", padx=s(14), pady=(s(6), s(10)))
         self.var_xlsx = tk.BooleanVar(value=True)
         self.var_csv = tk.BooleanVar(value=True)
         ttk.Checkbutton(fm, text="Excel (.xlsx)", variable=self.var_xlsx, style="Param.TCheckbutton").pack(side="left")
@@ -418,10 +455,15 @@ class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
         self._tareas = max(0, self._tareas - 1)
         self._refrescar()
 
+    def _conteo(self):
+        """(parámetros marcados, parámetros disponibles); en modo varias, sumando todas las estaciones."""
+        if self.multi:
+            return (sum(len(v) for v in self.sel_multi.values()), sum(len(v) for v in self.par_multi.values()))
+        return sum(v.get() for v in self.vars), len(self.vars)
+
     def _refrescar(self):
         """Habilita o bloquea controles según el estado y actualiza el texto del botón."""
-        n = sum(v.get() for v in self.vars)
-        total = len(self.vars)
+        n, total = self._conteo()
         self.lbl_sel.configure(text=f"{n} de {total} seleccionados" if total else "")
         self.var_todos.set(total > 0 and n == total)
         lista = total > 0
@@ -430,6 +472,7 @@ class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
             w.configure(state="disabled" if self.busy else "normal")
         self.btn_lista.configure(state="disabled" if self.busy or not self.stations else "normal")
         self.btn_par.configure(state="normal" if self.station is not None and not self.busy else "disabled")
+        etiqueta = f"{len(self.multi)} estaciones, " if self.multi else ""
         puede = lista and n > 0 and not self.busy
         self.btn_cola.configure(state="normal" if puede else "disabled")
         if self._descargando:
@@ -437,7 +480,7 @@ class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
         else:
             self.btn_desc.configure(
                 state="normal" if puede else "disabled", image=self._icono("descargar", "#FFFFFF"),
-                text="Descargar" if n == 0 else f"Descargar {n} parámetro{'s' if n != 1 else ''}")
+                text="Descargar" if n == 0 else f"Descargar {etiqueta}{n} parámetro{'s' if n != 1 else ''}")
         if self._descargando:
             pass                                   # la barra la maneja el avance por bloques
         elif self.busy:
@@ -519,8 +562,9 @@ class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
         for c in codigos:
             st = self.stations[c]
             nombre = st.texto[len(c):].strip() or st.texto
-            self.tree.insert("", "end", iid=c, values=(c, nombre))
-        if self.station and self.station.codigo in self.tree.get_children():
+            self.tree.insert("", "end", iid=c, values=(self._casilla(c), c, nombre))
+        visibles = set(self.tree.get_children())
+        if self.station and self.station.codigo in visibles and not self.marcadas:
             self.tree.selection_set(self.station.codigo)
             self.tree.see(self.station.codigo)
         self._silencio = False
@@ -586,11 +630,206 @@ class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
         return "break"
 
     def _seleccion_arbol(self, _e):
-        if self._silencio:
+        if self._silencio or self.marcadas:        # con estaciones marcadas, el panel sigue a las marcadas
             return
         sel = self.tree.selection()
         if sel:
+            self.multi = []
             self._elegir_estacion(sel[0])
+
+    # -- estaciones marcadas (la "cesta" para descargar varias o preparar la cola)
+    def _casilla(self, codigo):
+        return "☑" if codigo in self.marcadas else "☐"
+
+    def _clic_arbol(self, e):
+        if self.tree.identify_region(e.x, e.y) == "cell" and self.tree.identify_column(e.x) == "#1":
+            fila = self.tree.identify_row(e.y)
+            if fila:
+                self._alternar_marca(fila)
+            return "break"
+
+    def _espacio_arbol(self, _e):
+        sel = self.tree.selection()
+        if sel:
+            self._alternar_marca(sel[0])
+        return "break"
+
+    def _alternar_marca(self, codigo):
+        if codigo in self.marcadas:
+            del self.marcadas[codigo]
+        else:
+            self.marcadas[codigo] = None
+        self._cambio_marcas()
+
+    def _marcar_visibles(self):
+        for c in self.tree.get_children():
+            self.marcadas.setdefault(c, None)
+        self._cambio_marcas()
+
+    def _limpiar_marcas(self):
+        self.marcadas.clear()
+        self._cambio_marcas()
+
+    def _texto_marcadas(self):
+        n = len(self.marcadas)
+        self.lbl_marcadas.configure(
+            text=(f"{n} {'estaciones' if n != 1 else 'estación'} marcada{'s' if n != 1 else ''}" if n else
+                  "Marca con ☐ las estaciones; se mantienen al cambiar la búsqueda."))
+        self.btn_limpiar.configure(state="normal" if n else "disabled")
+
+    def _cambio_marcas(self):
+        for c in self.tree.get_children():
+            self.tree.set(c, "marca", self._casilla(c))
+        self._texto_marcadas()
+        if self._multi_id is not None:
+            self.after_cancel(self._multi_id)
+        self._multi_id = self.after(450, self._aplicar_marcas)     # espera a que termine de marcar
+
+    def _aplicar_marcas(self):
+        self._multi_id = None
+        codigos = list(self.marcadas)
+        if len(codigos) >= 2:
+            self._elegir_varias(codigos)
+        elif len(codigos) == 1:
+            self.multi = []
+            self._elegir_estacion(codigos[0])
+        else:                                       # sin marcas: el panel queda vacío
+            self.multi, self.station = [], None
+            self._modo_panel(False)
+            self.params, self.vars = [], []
+            for w in self.inner.winfo_children():
+                w.destroy()
+            self._token += 1
+            self.lbl_est.configure(text="Elige una estación de la lista para ver sus parámetros.")
+            self._refrescar()
+
+    def _elegir_varias(self, codigos):
+        """Varias estaciones: se muestran los parámetros por nombre (unión) y, a cada estación, se le piden
+        solo los que tenga. Las estaciones sin parámetros guardados se consultan al SNIA (solo esas)."""
+        if self.busy:
+            self._multi_id = self.after(500, self._aplicar_marcas)
+            return
+        self.multi = [self.stations[c] for c in codigos if c in self.stations]
+        self.station = None
+        self.params, self.vars = [], []
+        self._modo_panel(True)
+        self.par_multi, self.sel_multi = {}, {}
+        self.arbol.delete(*self.arbol.get_children())
+        for w in self.inner.winfo_children():
+            w.destroy()
+        self._token += 1
+        token = self._token
+        faltan = [st for st in self.multi if self.cat.parametros(st.codigo) is None]
+        if len(faltan) > 10 and not messagebox.askyesno(
+                "Consultar al SNIA",
+                f"Para {len(faltan)} de las {len(self.multi)} estaciones elegidas aún no se guardan sus parámetros. "
+                "Se consultarán al SNIA una por una (puede tardar). ¿Continuar?"):
+            self.multi = []
+            self._modo_panel(False)
+            self.lbl_est.configure(text="Elige una estación de la lista para ver sus parámetros.")
+            self._refrescar()
+            return
+        if not faltan:
+            self._llenar_multi()
+            self._refrescar()
+            return
+        self.lbl_est.configure(text=f"{len(self.multi)} estaciones elegidas\nConsultando parámetros al SNIA "
+                                    f"({len(faltan)} por consultar)...")
+
+        def tarea():
+            for i, st in enumerate(faltan, start=1):
+                if token != self._token:           # cambió la selección: no se sigue consultando
+                    break
+                try:
+                    params = self._get_client().list_parameters(st)
+                    self.cat.guardar_parametros(st.codigo, params)
+                    self.q.put(("log", "INFO", f"Parámetros guardados: {st.texto} ({i} de {len(faltan)})."))
+                except Exception as e:  # noqa: BLE001
+                    self.q.put(("log", "WARNING", f"No se pudieron cargar los parámetros de {st.codigo}: {e}"))
+            self.q.put(("params_multi", token))
+        self._enviar(tarea)
+
+    def _modo_panel(self, varias):
+        """Alterna entre la lista simple de parámetros (una estación) y el árbol por estación (varias)."""
+        if varias:
+            self.cv.grid_remove()
+            self.sb_cv.grid_remove()
+            self.arbol.grid(row=1, column=0, sticky="nsew", pady=(self._s(4), 0))
+            self.sb_arbol.grid(row=1, column=1, sticky="ns", pady=(self._s(4), 0))
+            self.mb_nombre.grid()
+        else:
+            self.arbol.grid_remove()
+            self.sb_arbol.grid_remove()
+            self.mb_nombre.grid_remove()
+            self.cv.grid()
+            self.sb_cv.grid()
+            self.par_multi, self.sel_multi = {}, {}
+
+    def _llenar_multi(self):
+        """Árbol estación -> parámetros: el usuario elige qué parámetro quiere de cada estación."""
+        self._modo_panel(True)
+        self.par_multi, self.sel_multi = {}, {}
+        self.arbol.delete(*self.arbol.get_children())
+        self.params, self.vars = [], []
+        nombres = {}
+        for st in self.multi:
+            g = self.cat.parametros(st.codigo)
+            ps = list(g[0]) if g else []
+            self.par_multi[st.codigo] = ps
+            self.sel_multi[st.codigo] = {p.value for p in ps}           # al inicio, todo marcado
+            for p in ps:
+                nombres.setdefault(p.etiqueta, 0)
+                nombres[p.etiqueta] += 1
+        total = sum(len(v) for v in self.par_multi.values())
+        for st in self.multi:
+            self.arbol.insert("", "end", iid=st.codigo, text="", open=total <= 45, tags=("est",))
+            for p in self.par_multi[st.codigo]:
+                self.arbol.insert(st.codigo, "end", iid=f"{st.codigo}|{p.value}", text="")
+        self._glifos_arbol()
+        self.menu_nombre.delete(0, "end")
+        for et in sorted(nombres, key=str.lower):
+            self.menu_nombre.add_command(label=f"{et}   (en {nombres[et]} de {len(self.multi)})",
+                                         command=lambda e=et: self._marcar_nombre(e))
+        sin = [st.codigo for st in self.multi if not self.par_multi[st.codigo]]
+        aviso = f" Sin parámetros: {', '.join(sin[:4])}{'...' if len(sin) > 4 else ''}." if sin else ""
+        self.lbl_est.configure(text=f"{len(self.multi)} estaciones marcadas. Elige qué parámetros bajar de cada "
+                                    f"una; se guarda un archivo por estación.{aviso}")
+
+    def _glifos_arbol(self):
+        for st in self.multi:
+            ps, sel = self.par_multi.get(st.codigo, []), self.sel_multi.get(st.codigo, set())
+            g = "☐" if not sel else "☑" if len(sel) == len(ps) else "◪"
+            cuenta = f"  ({len(sel)}/{len(ps)})" if ps else "  (sin parámetros)"
+            self.arbol.item(st.codigo, text=f" {g}  {st.texto}{cuenta}")
+            for p in ps:
+                self.arbol.item(f"{st.codigo}|{p.value}", text=f" {'☑' if p.value in sel else '☐'}  {p.etiqueta}")
+        self._refrescar()
+
+    def _clic_param(self, e):
+        if self.busy:
+            return "break"
+        fila = self.arbol.identify_row(e.y)
+        if not fila or "indicator" in self.arbol.identify_element(e.x, e.y):
+            return None                                   # la flecha de abrir/cerrar sigue su curso
+        if "|" in fila:
+            cod, val = fila.split("|", 1)
+            self.sel_multi[cod] ^= {val}
+        else:
+            ps = self.par_multi.get(fila, [])
+            if len(self.sel_multi[fila]) == len(ps):
+                self.sel_multi[fila] = set()
+            else:
+                self.sel_multi[fila] = {p.value for p in ps}
+        self._glifos_arbol()
+        return "break"
+
+    def _marcar_nombre(self, etiqueta):
+        """Marca (o, si ya está en todas, desmarca) ese parámetro en todas las estaciones que lo tengan."""
+        tienen = [(c, p.value) for c, ps in self.par_multi.items() for p in ps if p.etiqueta == etiqueta]
+        todos = all(v in self.sel_multi[c] for c, v in tienen)
+        for c, v in tienen:
+            (self.sel_multi[c].discard if todos else self.sel_multi[c].add)(v)
+        self._glifos_arbol()
 
     # ---------------------------------------- 2) parámetros (lista dependiente)
     def _actualizar_parametros(self):
@@ -603,6 +842,7 @@ class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
         if st is None or (st == self.station and not forzar):
             return
         self.station = st
+        self._modo_panel(False)
         self.params = []
         self.vars = []
         for w in self.inner.winfo_children():
@@ -652,7 +892,10 @@ class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
     # ------------------------------------------------------------ 3) descarga
     def _validar(self):
         """Lee y valida el formulario. Devuelve (parámetros, desde, hasta, carpeta, excel, csv) o None."""
-        sel = [p for p, v in zip(self.params, self.vars) if v.get()]
+        if self.multi:
+            sel = [p for c, ps in self.par_multi.items() for p in ps if p.value in self.sel_multi.get(c, ())]
+        else:
+            sel = [p for p, v in zip(self.params, self.vars) if v.get()]
         try:
             ini = self._leer_fecha(self.e_desde, "Desde")
             fin = self._leer_fecha(self.e_hasta, "Hasta")
@@ -669,10 +912,33 @@ class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
             return messagebox.showwarning("Falta la carpeta", "Indica dónde guardar los archivos.")
         return sel, ini, fin, carpeta, excel, csv
 
+    def _trabajos_multi(self, datos):
+        """Un trabajo por estación elegida, con los parámetros marcados que cada una tenga."""
+        _sel, ini, fin, carpeta, excel, csv = datos
+        trabajos = []
+        for st in self.multi:
+            propios = [p for p in self.par_multi.get(st.codigo, []) if p.value in self.sel_multi.get(st.codigo, ())]
+            if not propios:
+                self._log(f"{st.texto}: sin parámetros elegidos; se omite.", "INFO")
+                continue
+            try:
+                trabajos.append(jobs.Trabajo.nuevo(st, propios, ini, fin, carpeta, excel, csv))
+            except OSError as e:
+                messagebox.showerror("No se pudo agregar", f"No se pudo guardar el trabajo de {st.codigo}: {e}")
+                break
+        return trabajos
+
     def _encolar(self):
         """Deja la descarga en la cola (sin iniciarla) para elegir otra estación y lanzar todo junto después."""
         datos = self._validar()
         if datos is None:
+            return
+        if self.multi:
+            t = self._trabajos_multi(datos)
+            if t:
+                self._log(f"En cola: {len(t)} estaciones. Se inician desde «Pendientes» con «Iniciar cola».", "OK")
+                self._actualizar_pend()
+                self._limpiar_marcas()                 # queda lista la cesta para preparar otra tanda
             return
         sel, ini, fin, carpeta, excel, csv = datos
         try:
@@ -695,6 +961,8 @@ class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
         datos = self._validar()
         if datos is None:
             return
+        if self.multi:
+            return self._descargar_varias(datos)
         sel, ini, fin, carpeta, excel, csv = datos
         st = self.station
         n_bloques = len(blocks.bloques(ini, fin))
@@ -715,6 +983,27 @@ class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
                           "WARNING")
         self._lanzar(st, sel, ini, fin, carpeta, excel, csv, job)
 
+    def _descargar_varias(self, datos):
+        """Crea un trabajo por estación y los descarga uno tras otro (un archivo por estación)."""
+        n_bloques = len(blocks.bloques(datos[1], datos[2]))
+        if not messagebox.askyesno(
+                "Varias estaciones",
+                f"Se descargarán {len(self.multi)} estaciones, una tras otra ({n_bloques} bloque"
+                f"{'s' if n_bloques != 1 else ''} mensual{'es' if n_bloques != 1 else ''} cada una), y se "
+                "guardará un archivo por estación. Podrás pausar o cancelar; lo descargado queda en «Pendientes».\n\n"
+                "¿Continuar?"):
+            return
+        nuevos = self._trabajos_multi(datos)
+        if not nuevos:
+            return messagebox.showwarning("Nada que descargar", "Ninguna estación tiene los parámetros marcados.")
+        propios = {t.id for t in nuevos}
+        self._cola_activa = True
+        self._cola_hechos = {t.id for t in self._pendientes() if t.id not in propios}   # no toca otros pendientes
+        self._armar_lote(nuevos)
+        self._log(f"Descargando {len(nuevos)} estaciones, una tras otra.", "OK")
+        self._actualizar_pend()
+        self._siguiente_cola()
+
     def _lanzar(self, st, sel, ini, fin, carpeta, excel, csv, job=None):
         """Inicia la descarga; si `job` ya trae meses guardados, los salta y sigue desde el primero que falta."""
         f_ini, f_fin = ini.strftime(FMT), fin.strftime(FMT)
@@ -731,7 +1020,8 @@ class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
         self._filas_acum = 0
         self._t_pausa_ini, self._pausado_total, self._t_bloque, self._seg = None, 0.0, None, []
         self._pausando = False
-        if n_bloques > 1:
+        self._lote_activo(job)
+        if n_bloques > 1 or len(self._lote) > 1:
             self._descargando = True
             self._bloques = blocks.bloques(ini, fin)
             self._estado = ["pend"] * n_bloques
@@ -808,6 +1098,10 @@ class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
 
     def _toggle_todos(self):
         marcar = self.var_todos.get()
+        if self.multi:
+            for c, ps in self.par_multi.items():
+                self.sel_multi[c] = {p.value for p in ps} if marcar else set()
+            return self._glifos_arbol()
         for v in self.vars:
             v.set(marcar)
 
@@ -834,6 +1128,11 @@ class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
                 self._llenar_parametros(msg[2], msg[3])
                 self._refrescar()
                 self._actualizar_info()
+        elif tipo == "params_multi":
+            self._terminar_tarea()
+            if msg[1] == self._token and self.multi:
+                self._llenar_multi()
+                self._refrescar()
         elif tipo == "params_ok":
             _, codigo, fecha, cambio = msg
             if cambio:
@@ -845,6 +1144,7 @@ class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
         elif tipo == "bloque":
             self._avance(*msg[1:])
         elif tipo == "done":
+            self._lote_cerrar(tipo)
             self._fin_descarga()
             self._terminar_tarea()
             for a in msg[3]:
@@ -859,6 +1159,7 @@ class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
         elif tipo in ("analisis_ok", "analisis_error"):
             self._analisis_resultado(msg)
         elif tipo in ("error", "error_lista"):
+            self._lote_cerrar("error")
             self._fin_descarga()
             self._terminar_tarea()
             self._log(msg[1], "ERROR")
@@ -878,7 +1179,7 @@ class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
 
     def _avance(self, fase, i, total, et, filas, seg):
         """Muestra qué periodo se descarga y cómo va el trabajo (solo en descargas de varios bloques)."""
-        if total == 1 or not self._descargando:
+        if (total == 1 and len(self._lote) < 2) or not self._descargando:
             return
         if fase == "inicio":
             self._estado[i - 1] = "act"
@@ -910,7 +1211,7 @@ class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
         self._dibujar()
 
     def _titulo(self, texto, color=INK):
-        self.lbl_prog.configure(text=texto, fg=color)
+        self.lbl_prog.configure(text=self._prefijo_cola() + texto, fg=color)
 
     def _alternar_pausa(self):
         """Pausar: el mes en curso termina y la descarga espera. Reanudar: sigue con el mes siguiente."""
@@ -951,13 +1252,15 @@ class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
               f"transcurrido {self._dur(activo)}"
         if self._seg and hechos < total:
             txt += f"  ·  faltan ~{self._dur(prom * (total - hechos - frac))}"
-        self.lbl_stats.configure(text=txt)
+        extra = self._stats_cola()
+        self.lbl_stats.configure(text=txt + (f"\n{extra}" if extra else ""))
         self._dibujar()
         self._tick_id = self.after(300, self._tick)
 
     def _dibujar(self):
         """Mapa de meses: gris = pendiente, azul parpadeante = en curso, verde = listo, claro = sin mediciones,
         rojo = falló, ámbar = en pausa."""
+        self._dibujar_cola()
         c, bl = self.mapa, self._bloques
         c.delete("all")
         if not bl or not self._descargando:
@@ -991,9 +1294,12 @@ class App(TemaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
                 self.after_cancel(self._tick_id)
                 self._tick_id = None
             self.panel.grid_remove()
+            self.cola_cv.grid_remove()
             self.reg.grid()
             self._titulo("")
             self.bar.configure(maximum=100, value=0)
+        if not self._cola_activa:
+            self._lote = []
         self._job = None
         self._actualizar_pend()
         self._refrescar()

@@ -1,7 +1,7 @@
 ; Instalador del Descargador SNIA (Inno Setup 6). Se compila con installer\build_installer.bat
 #define MyAppName "Descargador SNIA - GP Consultores"
 #define MyAppShort "Descargador-SNIA"
-#define MyAppVersion "1.1.0"
+#define MyAppVersion "1.2.0"
 #define MyAppPublisher "GP Consultores"
 #define MyAppExe "Descargador-SNIA.exe"
 

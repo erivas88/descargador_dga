@@ -142,6 +142,7 @@ class PendientesMixin:
         if not n:
             return False
         self._cola_activa, self._cola_hechos = True, set()
+        self._armar_lote(self._pendientes())
         self._log(f"Cola iniciada: {n} descarga{'s' if n != 1 else ''}.", "OK")
         self._siguiente_cola()
         return True
@@ -159,7 +160,9 @@ class PendientesMixin:
                          t.meta["csv"], t)
             return
         self._cola_activa = False
-        self._log("Cola terminada.", "OK")
+        resumen = self._resumen_lote()
+        self._lote = []
+        self._log("Cola terminada" + (f": {resumen}." if resumen else "."), "OK")
 
     def _reanudar(self, job):
         if self.busy or self._descargando:
