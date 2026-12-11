@@ -36,7 +36,7 @@ class Trabajo:
 
     # -- creación / lectura ------------------------------------------------
     @classmethod
-    def nuevo(cls, station, parametros, ini, fin, salida, excel, csv):
+    def nuevo(cls, station, parametros, ini, fin, salida, excel, csv, s3=None):
         id_ = datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
         meta = {
             "version": 1, "id": id_, "creado": datetime.now().isoformat(timespec="seconds"),
@@ -44,6 +44,7 @@ class Trabajo:
             "parametros": [{"value": p.value, "etiqueta": p.etiqueta} for p in parametros],
             "desde": ini.isoformat(), "hasta": fin.isoformat(),
             "salida": str(salida), "excel": bool(excel), "csv": bool(csv),
+            "s3": s3,                            # None o {"nombre_bd": ...}: enviar también al bucket
             "bloques": [{"d": d.isoformat(), "h": h.isoformat(), "estado": "pend", "filas": 0, "error": ""}
                         for d, h in blocks.bloques(ini, fin)],
         }

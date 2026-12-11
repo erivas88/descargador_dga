@@ -6,3 +6,4 @@ lxml==6.1.0
 tkcalendar==1.6.1
 pillow==11.3.0
 matplotlib==3.11.1
+boto3>=1.34

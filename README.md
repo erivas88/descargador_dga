@@ -53,3 +53,7 @@ Firma de código opcional: definir `SIGN_THUMBPRINT` antes de ejecutarlo.
 | `dl/ui.py`, `dl/ui_*.py` | Interfaz (pestañas Descargar / Ubicación / Analizar) |
 | `installer/` | Instalador (PyInstaller + Inno Setup) |
 | `tests/` | Pruebas (`pytest`) de la lógica sin red |
+
+## Envío opcional a S3
+
+Casilla *Enviar también a S3* en "Guardar en" (botón *Configurar S3* para claves, bucket y nombres de estación en la BD). El Excel/CSV siempre queda en la carpeta de descargas; la copia enviada (formato histórico, por mes) queda en `enviados_s3\`. Código: `dl/s3envio.py`, `dl/ui_s3.py`; pruebas: `tests/test_s3envio.py`.

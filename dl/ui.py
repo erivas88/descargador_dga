@@ -19,12 +19,13 @@ try:
 except ImportError:  # sin tkcalendar se usa un campo de texto dd/mm/aaaa
     DateEntry = None
 
-from . import blocks, catalog, config, exporter, jobs
+from . import blocks, catalog, config, exporter, jobs, s3envio
 from .scraper import Parameter, ScrapeError, SniaClient
 from .ui_analisis import AnalisisMixin
 from .ui_cola import ColaMixin
 from .ui_mapa import MapaMixin
 from .ui_pendientes import PendientesMixin
+from .ui_s3 import S3Mixin
 from .ui_theme import AMBER, BG, BLUE, GREEN, INK, LINE, RED, SOFT, SURF, TemaMixin
 
 FMT = "%d/%m/%Y"
@@ -52,7 +53,7 @@ class _QueueHandler(logging.Handler):
         self.q.put(("log", record.levelname, self.format(record)))
 
 
-class App(TemaMixin, ColaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk):
+class App(TemaMixin, ColaMixin, PendientesMixin, S3Mixin, MapaMixin, AnalisisMixin, tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Descargador de datos hidrométricos · GP Consultores")
@@ -248,7 +249,7 @@ class App(TemaMixin, ColaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk
         caja.grid(row=2, column=0, sticky="nsew")
         caja.columnconfigure(0, weight=1)
         caja.rowconfigure(0, weight=1)
-        self.tree = ttk.Treeview(caja, columns=("marca", "codigo", "nombre"), show="headings", selectmode="browse",
+        self.tree = ttk.Treeview(caja, columns=("marca", "codigo", "nombre", "estado"), show="headings", selectmode="browse",
                                  style="Tree.Treeview")
         self.tree.heading("marca", text="", anchor="center")
         self.tree.column("marca", width=s(34), stretch=False, anchor="center")
@@ -256,6 +257,12 @@ class App(TemaMixin, ColaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk
         self.tree.heading("nombre", text="Nombre", anchor="w")
         self.tree.column("codigo", width=s(105), stretch=False, anchor="w")
         self.tree.column("nombre", width=s(260), anchor="w")
+        self.tree.heading("estado", text="", anchor="center")
+        self.tree.column("estado", width=s(30), stretch=False, anchor="center")
+        self.tree.tag_configure("con", foreground="#1B7F3B")      # parámetros ya guardados en el equipo
+        self.tree.tag_configure("sin", foreground=SOFT)
+        self._guardadas = set()
+        self.after(1500, self._vigilar_guardadas)
         sb = ttk.Scrollbar(caja, command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.grid(row=0, column=0, sticky="nsew")
@@ -372,12 +379,13 @@ class App(TemaMixin, ColaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk
         ttk.Button(sal, text="Examinar", style="Ghost.TButton", command=self._examinar,
                   image=self._icono("carpeta", BLUE), compound="left").grid(row=0, column=1, padx=(s(8), 0))
         fm = ttk.Frame(tarj_sal, style="Surf.TFrame")
-        fm.grid(row=2, column=0, sticky="w", padx=s(14), pady=(s(6), s(10)))
+        fm.grid(row=2, column=0, sticky="w", padx=s(14), pady=(s(6), s(2)))
         self.var_xlsx = tk.BooleanVar(value=True)
         self.var_csv = tk.BooleanVar(value=True)
         ttk.Checkbutton(fm, text="Excel (.xlsx)", variable=self.var_xlsx, style="Param.TCheckbutton").pack(side="left")
         ttk.Checkbutton(fm, text="CSV", variable=self.var_csv, style="Param.TCheckbutton").pack(
             side="left", padx=(s(12), 0))
+        self._fila_s3(tarj_sal)
         return p
 
     def _rueda(self, e):
@@ -562,7 +570,8 @@ class App(TemaMixin, ColaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk
         for c in codigos:
             st = self.stations[c]
             nombre = st.texto[len(c):].strip() or st.texto
-            self.tree.insert("", "end", iid=c, values=(self._casilla(c), c, nombre))
+            self.tree.insert("", "end", iid=c, values=(self._casilla(c), c, nombre, self._punto(c)),
+                             tags=("con" if c in self._guardadas else "sin",))
         visibles = set(self.tree.get_children())
         if self.station and self.station.codigo in visibles and not self.marcadas:
             self.tree.selection_set(self.station.codigo)
@@ -638,6 +647,23 @@ class App(TemaMixin, ColaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk
             self._elegir_estacion(sel[0])
 
     # -- estaciones marcadas (la "cesta" para descargar varias o preparar la cola)
+    def _punto(self, codigo):
+        return "●" if codigo in self._guardadas else "○"
+
+    def _vigilar_guardadas(self):
+        """Indicador al final de cada fila: ● verde = parámetros ya guardados; ○ gris = aún no consultados."""
+        try:
+            actual = set(self.cat.con_parametros())
+            if actual != self._guardadas:
+                cambiadas = actual ^ self._guardadas
+                self._guardadas = actual
+                for c in cambiadas:
+                    if self.tree.exists(c):
+                        self.tree.set(c, "estado", self._punto(c))
+                        self.tree.item(c, tags=("con" if c in actual else "sin",))
+        finally:
+            self.after(1500, self._vigilar_guardadas)
+
     def _casilla(self, codigo):
         return "☑" if codigo in self.marcadas else "☐"
 
@@ -891,7 +917,8 @@ class App(TemaMixin, ColaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk
 
     # ------------------------------------------------------------ 3) descarga
     def _validar(self):
-        """Lee y valida el formulario. Devuelve (parámetros, desde, hasta, carpeta, excel, csv) o None."""
+        """Lee y valida el formulario. Devuelve (parámetros, desde, hasta, carpeta, excel, csv, s3) o None.
+        `s3` es None o {código de estación: nombre en la base} cuando está marcado «Enviar también a S3»."""
         if self.multi:
             sel = [p for c, ps in self.par_multi.items() for p in ps if p.value in self.sel_multi.get(c, ())]
         else:
@@ -900,21 +927,35 @@ class App(TemaMixin, ColaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk
             ini = self._leer_fecha(self.e_desde, "Desde")
             fin = self._leer_fecha(self.e_hasta, "Hasta")
         except ValueError as e:
-            return messagebox.showwarning("Revisa las fechas", str(e))
+            return self._aviso("Revisa las fechas", str(e))
         if not sel:
-            return messagebox.showwarning("Falta elegir parámetros", "Marca al menos un parámetro.")
+            return self._aviso("Falta elegir parámetros", "Marca al menos un parámetro.")
         if ini > fin:
-            return messagebox.showwarning("Revisa las fechas", "La fecha 'Desde' no puede ser posterior a 'Hasta'.")
-        if not (self.var_xlsx.get() or self.var_csv.get()):
-            return messagebox.showwarning("Falta elegir el formato", "Marca Excel, CSV o ambos.")
+            return self._aviso("Revisa las fechas", "La fecha 'Desde' no puede ser posterior a 'Hasta'.")
         carpeta, excel, csv = self.var_dir.get().strip(), self.var_xlsx.get(), self.var_csv.get()
+        s3 = None
+        if self.var_s3.get():
+            if not s3envio.cargar_config().completa:
+                self._dialogo_s3()
+            if not s3envio.cargar_config().completa:
+                return self._aviso("Falta configurar S3", "Completa la configuración de S3 (botón «Configurar S3») "
+                                                          "o desmarca «Enviar también a S3».")
+            if not self.multi and not s3envio.se_guarda_en_bd(sel):
+                return self._aviso("Nada que enviar a S3", "Ninguno de los parámetros marcados se guarda en la base "
+                                   "de datos: solo se envían nivel, temperatura del agua, caudal, conductividad y pH."
+                                   "\n\nMarca alguno de ellos o desmarca «Enviar también a S3».")
+            s3 = self._s3_nombres(self.multi if self.multi else [self.station])
+            if s3 is None:
+                return None
+        if not (excel or csv or s3):
+            return self._aviso("Falta elegir el formato", "Marca Excel, CSV, S3 o varios.")
         if not carpeta:
-            return messagebox.showwarning("Falta la carpeta", "Indica dónde guardar los archivos.")
-        return sel, ini, fin, carpeta, excel, csv
+            return self._aviso("Falta la carpeta", "Indica dónde guardar los archivos.")
+        return sel, ini, fin, carpeta, excel, csv, s3
 
     def _trabajos_multi(self, datos):
         """Un trabajo por estación elegida, con los parámetros marcados que cada una tenga."""
-        _sel, ini, fin, carpeta, excel, csv = datos
+        _sel, ini, fin, carpeta, excel, csv, s3 = datos
         trabajos = []
         for st in self.multi:
             propios = [p for p in self.par_multi.get(st.codigo, []) if p.value in self.sel_multi.get(st.codigo, ())]
@@ -922,7 +963,8 @@ class App(TemaMixin, ColaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk
                 self._log(f"{st.texto}: sin parámetros elegidos; se omite.", "INFO")
                 continue
             try:
-                trabajos.append(jobs.Trabajo.nuevo(st, propios, ini, fin, carpeta, excel, csv))
+                trabajos.append(jobs.Trabajo.nuevo(st, propios, ini, fin, carpeta, excel, csv,
+                                                   s3=self._s3_de(s3, st)))
             except OSError as e:
                 messagebox.showerror("No se pudo agregar", f"No se pudo guardar el trabajo de {st.codigo}: {e}")
                 break
@@ -940,9 +982,9 @@ class App(TemaMixin, ColaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk
                 self._actualizar_pend()
                 self._limpiar_marcas()                 # queda lista la cesta para preparar otra tanda
             return
-        sel, ini, fin, carpeta, excel, csv = datos
+        sel, ini, fin, carpeta, excel, csv, s3 = datos
         try:
-            t = jobs.Trabajo.nuevo(self.station, sel, ini, fin, carpeta, excel, csv)
+            t = jobs.Trabajo.nuevo(self.station, sel, ini, fin, carpeta, excel, csv, s3=self._s3_de(s3, self.station))
         except OSError as e:
             return messagebox.showerror("No se pudo agregar", f"No se pudo guardar el trabajo: {e}")
         self._log(f"En cola: {self.station.texto}, del {ini:%d/%m/%Y} al {fin:%d/%m/%Y} ({t.total} "
@@ -963,8 +1005,9 @@ class App(TemaMixin, ColaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk
             return
         if self.multi:
             return self._descargar_varias(datos)
-        sel, ini, fin, carpeta, excel, csv = datos
+        sel, ini, fin, carpeta, excel, csv, s3 = datos
         st = self.station
+        s3_st = self._s3_de(s3, st)
         n_bloques = len(blocks.bloques(ini, fin))
         if n_bloques > 12:
             minutos = max(1, round(n_bloques * 8 * ((len(sel) - 1) // config.MAX_PARAMS_PER_QUERY + 1) / 60))
@@ -977,11 +1020,11 @@ class App(TemaMixin, ColaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk
         job = None
         if n_bloques > 1:                          # se guarda mes a mes para poder reanudar si se cierra la app
             try:
-                job = jobs.Trabajo.nuevo(st, sel, ini, fin, carpeta, excel, csv)
+                job = jobs.Trabajo.nuevo(st, sel, ini, fin, carpeta, excel, csv, s3=s3_st)
             except OSError as e:
                 self._log(f"No se pudo preparar el guardado para reanudar ({e}); la descarga sigue sin esa opción.",
                           "WARNING")
-        self._lanzar(st, sel, ini, fin, carpeta, excel, csv, job)
+        self._lanzar(st, sel, ini, fin, carpeta, excel, csv, job, s3=s3_st)
 
     def _descargar_varias(self, datos):
         """Crea un trabajo por estación y los descarga uno tras otro (un archivo por estación)."""
@@ -1004,8 +1047,10 @@ class App(TemaMixin, ColaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk
         self._actualizar_pend()
         self._siguiente_cola()
 
-    def _lanzar(self, st, sel, ini, fin, carpeta, excel, csv, job=None):
-        """Inicia la descarga; si `job` ya trae meses guardados, los salta y sigue desde el primero que falta."""
+    def _lanzar(self, st, sel, ini, fin, carpeta, excel, csv, job=None, s3=None):
+        """Inicia la descarga; si `job` ya trae meses guardados, los salta y sigue desde el primero que falta.
+        `s3` ({"nombre_bd": ...}) pide enviar también al bucket; si hay `job`, se toma de lo guardado en él."""
+        s3 = s3 or (job.meta.get("s3") if job is not None else None)
         f_ini, f_fin = ini.strftime(FMT), fin.strftime(FMT)
         n_bloques = len(blocks.bloques(ini, fin))
         self._job = job
@@ -1084,6 +1129,22 @@ class App(TemaMixin, ColaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk
                 self.q.put(("log", "INFO", "Guardando archivos..."))
                 archivos, filas = exporter.save(res.df, st, sel, f_ini, hasta.strftime(FMT), carpeta, excel=excel,
                                                 csv=csv, notas=" ".join(notas) or None)
+                if s3 and res.cancelado:
+                    avisos.append("No se envió a S3 porque cancelaste; se enviará al completar el trabajo.")
+                elif s3:
+                    try:
+                        self.q.put(("log", "INFO", "Enviando a S3..."))
+                        env = s3envio.enviar_df(
+                            res.df, s3["nombre_bd"], carpeta, cancelado=cancelar.is_set,
+                            on_estado=lambda t: self.q.put(("estado", t)))
+                        nivel, texto = s3envio.resumen(env)
+                        self.q.put(("log", nivel, texto))
+                        archivos = list(archivos) + env.copias
+                    except s3envio.EnvioError as e:
+                        avisos.append(f"No se pudo enviar a S3: {e} Lo descargado quedó guardado en tu equipo.")
+                    except Exception as e:  # noqa: BLE001 - un fallo del envío no debe perder lo ya descargado
+                        avisos.append(f"No se pudo enviar a S3 ({type(e).__name__}: {e}). "
+                                      "Lo descargado quedó guardado en tu equipo.")
                 if job is not None:
                     if res.cancelado or res.fallidos:
                         avisos.append("El trabajo quedó en «Pendientes»: reanúdalo para completar lo que falta.")
@@ -1118,6 +1179,9 @@ class App(TemaMixin, ColaMixin, PendientesMixin, MapaMixin, AnalisisMixin, tk.Tk
         tipo = msg[0]
         if tipo == "log":
             self._log(msg[2], msg[1])
+        elif tipo == "estado":                   # avance del envío a S3 (el registro está oculto durante la descarga)
+            if self._descargando:
+                self._titulo(msg[1])
         elif tipo == "stations":
             self._terminar_tarea()
             self._recibir_estaciones(msg[1], msg[2])
