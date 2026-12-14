@@ -41,6 +41,9 @@ NOMBRES_BASE = {
     "04810005-8": "DGA-02",
     "04810006-6": "DGA-03",
     "04704001-9": "Rio Cuncumen",
+    "04711001-7": "Rio Choapa en Salamanca",
+    "04703002-1": "Rio Choapa en Cuncumen",
+    "04716004-9": "Rio Choapa en Puente Negro",
 }
 
 
@@ -144,7 +147,7 @@ def columna_bd(titulo):
         return "Caudal"
     if "conductividad" in t:
         return "Conductividad"
-    if re.match(r"\s*ph\b", t):
+    if re.search(r"\bph\b", t):            # el SNIA antepone el nombre de la estación: "RIO CHOAPA E PH (ph)"
         return "pH"
     if "temp" in t and "agua" in t:
         return "Temperatura"

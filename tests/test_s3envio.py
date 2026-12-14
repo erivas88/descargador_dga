@@ -30,6 +30,11 @@ CFG = ConfigS3(access_key="AK", secret_key="SK", region="us-east-1", bucket="b")
     ("Caudal (m3/seg)", "Caudal"),
     ("Conductividad especif.25° (us/cm)", "Conductividad"),
     ("PH (ph)", "pH"),
+    ("RIO CHOAPA E PH (ph)", "pH"),      # con el prefijo de estación que pone el SNIA
+    ("RIO CHOAPA E Nivel de Agua (m)", "Nivel"),
+    ("RIO CHOAPA E Temp.del Agua (ºC)", "Temperatura"),
+    ("RIO CHOAPA E Temp. Sonda (ºC)", None),
+    ("RIO CHOAPA E Oxígeno Disuelto 2 (ppm)", None),
     ("Temp.del Agua (ºC)", "Temperatura"),
     ("Temp. Sonda (ºC)", None),          # la base no la usa
     ("Pptación Acum. (mm)", None),
